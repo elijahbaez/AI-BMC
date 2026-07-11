@@ -1,0 +1,45 @@
+# Python / HIL Verification / ML
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+.pytest_cache/
+.hypothesis/
+*.egg-info/
+dist/
+build/
+
+# ESP-IDF / C / CMake / Rust
+firmware/esp32_bmc/build/
+firmware/esp32_bmc/managed_components/
+firmware/esp32_bmc/sdkconfig
+firmware/esp32_bmc/sdkconfig.old
+host/nvml_daemon/target/
+*.o
+*.a
+*.elf
+*.bin
+*.map
+*.exe
+
+# Node / React Dashboard / Docker
+node_modules/
+host/dashboard/dist/
+.env
+.env.local
+pgdata/
+
+# Xilinx / Vivado / Simulation
+*.jou
+*.log
+*.str
+.Xil/
+*.vcd
+
+# IDE / OS
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+.idea/
