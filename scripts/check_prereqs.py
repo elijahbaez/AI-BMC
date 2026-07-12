@@ -51,13 +51,19 @@ def check_espidf() -> tuple[str, str]:
     if idf_path and Path(idf_path).exists():
         return "WARN", f"IDF_PATH={idf_path} (export script not sourced)"
     candidates = [
+        Path("C:/Espressif/v5.5.7/esp-idf"),
         Path("C:/Espressif/frameworks"),
         Path.home() / "esp" / "esp-idf",
     ]
+    espressif_root = Path("C:/Espressif")
+    if espressif_root.exists():
+        for idf_dir in sorted(espressif_root.glob("v*/esp-idf"), reverse=True):
+            if idf_dir not in candidates:
+                candidates.insert(0, idf_dir)
     for candidate in candidates:
         if candidate.exists():
-            return "WARN", f"found {candidate} (not sourced on PATH)"
-    return "MISSING", "ESP-IDF v5.x not detected on Windows PATH (check WSL2 or install ESP-IDF)"
+            return "WARN", f"found {candidate} (activate via C:\\Espressif\\tools\\Microsoft.v5.5.7.PowerShell_profile.ps1)"
+    return "MISSING", "ESP-IDF v5.x not detected (run eim install)"
 
 
 def check_riscv_fpga() -> tuple[str, str]:
