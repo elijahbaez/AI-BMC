@@ -1,0 +1,45 @@
+menu "AI-BMC Hardware & Safety Configuration"
+
+    config AIBMC_GPIO_PWR_SW
+        int "PWR_SW Optocoupler GPIO (PC817 anode)"
+        range 1 48
+        default 1
+        help
+            GPIO driving the PC817 optocoupler through a 220 ohm resistor.
+
+    config AIBMC_GPIO_VBUS_SENSE
+        int "Host VBUS / PWR_LED+ Sense GPIO"
+        range 1 48
+        default 2
+        help
+            Digital input sensing whether the target host PC is powered on.
+
+    config AIBMC_GPIO_HIL_LOOPBACK
+        int "HIL PWR_SW Loopback Sense GPIO"
+        range 1 48
+        default 14
+        help
+            Optional loopback input wired to PWR_SW output for automated pulse timing verification.
+
+    config AIBMC_DELTA_T_LIMIT_TENTHS_C
+        int "Thermal Delta-T Cutoff Limit (tenths of deg C)"
+        range 50 600
+        default 250
+        help
+            Emergency cutoff limit for (exhaust - intake) temperature in 0.1 C units (250 = 25.0 C).
+
+    config AIBMC_EXHAUST_LIMIT_TENTHS_C
+        int "Exhaust Absolute Cutoff Limit (tenths of deg C)"
+        range 400 1050
+        default 750
+        help
+            Emergency cutoff limit for absolute exhaust temperature in 0.1 C units (750 = 75.0 C).
+
+    config AIBMC_ANOMALY_THRESH_PCT
+        int "Acoustic Anomaly Score Threshold (percent)"
+        range 10 99
+        default 80
+        help
+            INT8 acoustic anomaly score threshold (80 = 0.80) that trips cutoff if sustained > 5 s.
+
+endmenu
