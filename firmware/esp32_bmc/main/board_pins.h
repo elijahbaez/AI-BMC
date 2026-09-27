@@ -8,14 +8,17 @@
 #define AIBMC_PIN_VBUS_SENSE   CONFIG_AIBMC_GPIO_VBUS_SENSE
 #define AIBMC_PIN_HIL_LOOPBACK CONFIG_AIBMC_GPIO_HIL_LOOPBACK
 
+/* Phase 2: Thermal OneWire, I2C OLED, I2S MEMS Microphone (INMP441) */
+#define AIBMC_PIN_ONEWIRE      CONFIG_AIBMC_GPIO_ONEWIRE
+#define AIBMC_PIN_I2C_SDA      CONFIG_AIBMC_GPIO_I2C_SDA
+#define AIBMC_PIN_I2C_SCL      CONFIG_AIBMC_GPIO_I2C_SCL
+#define AIBMC_PIN_I2S_BCLK     CONFIG_AIBMC_GPIO_I2S_BCLK
+#define AIBMC_PIN_I2S_WS       CONFIG_AIBMC_GPIO_I2S_WS
+#define AIBMC_PIN_I2S_DOUT     CONFIG_AIBMC_GPIO_I2S_DOUT
+
 /*
- * Reserved Pin Map for Subsequent Phases (Freenove ESP32-S3-WROOM CAM safe GPIOs;
- * avoids USB OTG GPIO19/20, Octal PSRAM GPIO33-37, strapping GPIO0/3/45/46, RGB GPIO48):
- *   Phase 2 OneWire DS18B20 : GPIO 4
- *   Phase 2 I2C OLED        : SDA = GPIO 5, SCL = GPIO 6
- *   Phase 2 I2S INMP441     : BCLK = GPIO 7, WS = GPIO 15, DOUT = GPIO 16
- *   Phase 3 FPGA SPI (JA)   : CS_n = GPIO 10, MOSI = GPIO 11, MISO = GPIO 13,
- *                             SCLK = GPIO 12, DONE_IRQ = GPIO 21
+ * Reserved Pin Map for Phase 3 (Basys 3 Pmod JA SPI):
+ *   CS_n = GPIO 10, MOSI = GPIO 11, SCLK = GPIO 12, MISO = GPIO 13, DONE_IRQ = GPIO 21
  */
 
 #endif /* AI_BMC_BOARD_PINS_H */

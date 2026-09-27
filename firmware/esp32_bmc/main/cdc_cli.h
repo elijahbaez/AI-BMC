@@ -8,6 +8,7 @@ extern "C" {
 #endif
 
 esp_err_t cdc_cli_start(void);
+void cdc_cli_enqueue_line(const char *line);
 
 #ifdef __cplusplus
 }

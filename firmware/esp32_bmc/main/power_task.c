@@ -10,6 +10,7 @@
 #include "freertos/task.h"
 #include "nvs_fault_log.h"
 #include "sdkconfig.h"
+#include "tinyusb_bridge.h"
 
 #include <string.h>
 
@@ -36,11 +37,21 @@ static portMUX_TYPE s_lock = portMUX_INITIALIZER_UNLOCKED;
 static aibmc_sensor_override_t s_override = {
     .vbus_override_enabled = false,
     .vbus_override_val = false,
+    .thermal_override_enabled = false,
     .thermal_valid = true,
     .intake_temp_c = 25.0f,
     .exhaust_temp_c = 34.0f,
+    .anomaly_override_enabled = false,
     .anomaly_score = 0.02f,
 };
+
+static bool s_live_thermal_valid = true;
+static float s_live_intake_c = 25.0f;
+static float s_live_exhaust_c = 34.0f;
+static float s_live_anomaly = 0.02f;
+static uint32_t s_live_pred_class = 0;
+static char s_live_backend[16] = "LOCAL_ESP_NN";
+static uint32_t s_live_cycles = 0;
 
 static aibmc_power_snapshot_t s_snapshot;
 static uint32_t s_last_cutoff_latency_us = 0;
@@ -75,17 +86,24 @@ static void configure_gpios(void)
 static power_fsm_inputs_t sample_inputs(void)
 {
     aibmc_sensor_override_t ov;
+    bool live_valid;
+    float live_in, live_ex, live_anom;
+
     portENTER_CRITICAL(&s_lock);
     ov = s_override;
+    live_valid = s_live_thermal_valid;
+    live_in = s_live_intake_c;
+    live_ex = s_live_exhaust_c;
+    live_anom = s_live_anomaly;
     portEXIT_CRITICAL(&s_lock);
 
     bool hw_vbus = (gpio_get_level(AIBMC_PIN_VBUS_SENSE) != 0);
     power_fsm_inputs_t inputs = {
         .vbus_present = ov.vbus_override_enabled ? ov.vbus_override_val : hw_vbus,
-        .thermal_valid = ov.thermal_valid,
-        .intake_temp_c = ov.intake_temp_c,
-        .exhaust_temp_c = ov.exhaust_temp_c,
-        .anomaly_score = ov.anomaly_score,
+        .thermal_valid = ov.thermal_override_enabled ? ov.thermal_valid : live_valid,
+        .intake_temp_c = ov.thermal_override_enabled ? ov.intake_temp_c : live_in,
+        .exhaust_temp_c = ov.thermal_override_enabled ? ov.exhaust_temp_c : live_ex,
+        .anomaly_score = ov.anomaly_override_enabled ? ov.anomaly_score : live_anom,
     };
     return inputs;
 }
@@ -124,7 +142,7 @@ static void apply_outputs_and_snapshot(
     }
 
     if (outputs->launch_bench_macro) {
-        ESP_LOGI(TAG, "Bench macro trigger armed (TinyUSB HID attached in Phase 2)");
+        (void)tinyusb_bridge_send_bench_macro();
     }
 
     bool loopback = (gpio_get_level(AIBMC_PIN_HIL_LOOPBACK) != 0);
@@ -142,6 +160,9 @@ static void apply_outputs_and_snapshot(
     s_snapshot.exhaust_temp_c = inputs->exhaust_temp_c;
     s_snapshot.delta_t_c = inputs->exhaust_temp_c - inputs->intake_temp_c;
     s_snapshot.anomaly_score = inputs->anomaly_score;
+    s_snapshot.pred_class = s_live_pred_class;
+    snprintf(s_snapshot.inference_backend, sizeof(s_snapshot.inference_backend), "%s", s_live_backend);
+    s_snapshot.last_infer_cycles = s_live_cycles;
     s_snapshot.last_cutoff_latency_us = s_last_cutoff_latency_us;
     s_snapshot.transition_count = s_fsm.transition_count;
     s_snapshot.illegal_event_count = s_fsm.illegal_event_count;
@@ -213,7 +234,6 @@ power_fsm_status_t power_task_send_event(power_fsm_event_t evt, uint32_t timeout
         return POWER_FSM_ERR_NULL_ARG;
     }
 
-    /* Drain any stale completion token before issuing the next synchronous event. */
     (void)xSemaphoreTake(s_rpc_done_sem, 0);
 
     power_evt_msg_t msg = {
@@ -247,11 +267,44 @@ void power_task_clear_override(void)
 {
     portENTER_CRITICAL(&s_lock);
     s_override.vbus_override_enabled = false;
-    s_override.vbus_override_val = false;
-    s_override.thermal_valid = true;
-    s_override.intake_temp_c = 25.0f;
-    s_override.exhaust_temp_c = 34.0f;
-    s_override.anomaly_score = 0.02f;
+    s_override.thermal_override_enabled = false;
+    s_override.anomaly_override_enabled = false;
+    portEXIT_CRITICAL(&s_lock);
+}
+
+bool power_task_is_hil_override_active(void)
+{
+    bool active;
+    portENTER_CRITICAL(&s_lock);
+    active = s_override.vbus_override_enabled ||
+             s_override.thermal_override_enabled ||
+             s_override.anomaly_override_enabled;
+    portEXIT_CRITICAL(&s_lock);
+    return active;
+}
+
+void power_task_update_live_thermal(bool valid, float intake_c, float exhaust_c)
+{
+    portENTER_CRITICAL(&s_lock);
+    s_live_thermal_valid = valid;
+    s_live_intake_c = intake_c;
+    s_live_exhaust_c = exhaust_c;
+    portEXIT_CRITICAL(&s_lock);
+}
+
+void power_task_update_live_inference(
+    uint32_t pred_class,
+    float anomaly_score,
+    const char *backend,
+    uint32_t cycles)
+{
+    portENTER_CRITICAL(&s_lock);
+    s_live_pred_class = pred_class;
+    s_live_anomaly = anomaly_score;
+    if (backend != NULL) {
+        snprintf(s_live_backend, sizeof(s_live_backend), "%s", backend);
+    }
+    s_live_cycles = cycles;
     portEXIT_CRITICAL(&s_lock);
 }
 

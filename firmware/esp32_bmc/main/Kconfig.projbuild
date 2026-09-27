@@ -21,6 +21,38 @@ menu "AI-BMC Hardware & Safety Configuration"
         help
             Optional loopback input wired to PWR_SW output for automated pulse timing verification.
 
+    config AIBMC_GPIO_ONEWIRE
+        int "DS18B20 OneWire Bus GPIO"
+        range 1 48
+        default 4
+        help
+            Single-wire data GPIO (with 4.7k pull-up) for DS18B20 intake/exhaust probes.
+
+    config AIBMC_GPIO_I2C_SDA
+        int "I2C OLED SDA GPIO"
+        range 1 48
+        default 5
+
+    config AIBMC_GPIO_I2C_SCL
+        int "I2C OLED SCL GPIO"
+        range 1 48
+        default 6
+
+    config AIBMC_GPIO_I2S_BCLK
+        int "INMP441 I2S BCLK GPIO"
+        range 1 48
+        default 7
+
+    config AIBMC_GPIO_I2S_WS
+        int "INMP441 I2S WS/LRCLK GPIO"
+        range 1 48
+        default 15
+
+    config AIBMC_GPIO_I2S_DOUT
+        int "INMP441 I2S DOUT/SD GPIO"
+        range 1 48
+        default 16
+
     config AIBMC_DELTA_T_LIMIT_TENTHS_C
         int "Thermal Delta-T Cutoff Limit (tenths of deg C)"
         range 50 600
@@ -41,5 +73,12 @@ menu "AI-BMC Hardware & Safety Configuration"
         default 80
         help
             INT8 acoustic anomaly score threshold (80 = 0.80) that trips cutoff if sustained > 5 s.
+
+    config AIBMC_USE_BASELINE_FPGA_WEIGHTS
+        bool "Use RISCV-FPGA Baseline Weights for Bit-Exact Co-Processor Parity"
+        default n
+        help
+            When enabled, uses the default g_w1/g_b1/g_w2/g_b2 weights from RISCV-FPGA phase4_soc_fw.c
+            instead of the trained AI-BMC acoustic anomaly weights.
 
 endmenu

@@ -1,10 +1,15 @@
 #include "cdc_cli.h"
 
+#include "ai_mlp.h"
+#include "audio_dma.h"
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
+#include "freertos/queue.h"
 #include "freertos/task.h"
+#include "inference_router.h"
 #include "nvs_fault_log.h"
 #include "power_task.h"
+#include "tinyusb_bridge.h"
 
 #include <ctype.h>
 #include <stdio.h>
@@ -17,15 +22,28 @@ static const char *TAG = "cdc_cli";
 #define CLI_TASK_STACK_BYTES  4096
 #define CLI_TASK_PRIORITY     4
 #define CLI_LINE_MAX          256
+#define CLI_QUEUE_LEN         16
+
+static QueueHandle_t s_cmd_queue = NULL;
+
+static void emit_line(const char *line)
+{
+    printf("%s\n", line);
+    fflush(stdout);
+    tinyusb_bridge_send_line(line);
+}
 
 static void print_snapshot_json(const aibmc_power_snapshot_t *s, int cmd_status)
 {
-    printf(
+    char buf[384];
+    snprintf(
+        buf,
+        sizeof(buf),
         "{\"status\":%d,\"state\":\"%s\",\"fault\":\"%s\",\"vbus\":%s,\"pwr_sw\":%s,"
         "\"loopback\":%s,\"pulse_active\":%s,\"pulse_duration_ms\":%lu,"
         "\"thermal_valid\":%s,\"intake_c\":%.2f,\"exhaust_c\":%.2f,\"delta_t\":%.2f,"
-        "\"anomaly\":%.3f,\"cutoff_latency_us\":%lu,\"transitions\":%lu,"
-        "\"illegal_events\":%lu,\"uptime_ms\":%llu}\n",
+        "\"anomaly\":%.3f,\"pred_class\":\"%s\",\"backend\":\"%s\",\"fpga_cycles\":%lu,"
+        "\"cutoff_latency_us\":%lu,\"transitions\":%lu,\"illegal_events\":%lu,\"uptime_ms\":%llu}",
         cmd_status,
         power_fsm_state_name(s->state),
         power_fsm_fault_name(s->last_fault),
@@ -39,11 +57,14 @@ static void print_snapshot_json(const aibmc_power_snapshot_t *s, int cmd_status)
         s->exhaust_temp_c,
         s->delta_t_c,
         s->anomaly_score,
+        ai_mlp_class_name(s->pred_class),
+        s->inference_backend,
+        (unsigned long)s->last_infer_cycles,
         (unsigned long)s->last_cutoff_latency_us,
         (unsigned long)s->transition_count,
         (unsigned long)s->illegal_event_count,
         (unsigned long long)s->uptime_ms);
-    fflush(stdout);
+    emit_line(buf);
 }
 
 static void handle_inject(char *args)
@@ -56,22 +77,18 @@ static void handle_inject(char *args)
         return;
     }
 
-    aibmc_sensor_override_t ov = {
-        .vbus_override_enabled = true,
-        .vbus_override_val = true,
-        .thermal_valid = true,
-        .intake_temp_c = 25.0f,
-        .exhaust_temp_c = 35.0f,
-        .anomaly_score = 0.02f,
-    };
-
     aibmc_power_snapshot_t cur;
     power_task_get_snapshot(&cur);
-    ov.vbus_override_val = cur.vbus_present;
-    ov.thermal_valid = cur.thermal_valid;
-    ov.intake_temp_c = cur.intake_temp_c;
-    ov.exhaust_temp_c = cur.exhaust_temp_c;
-    ov.anomaly_score = cur.anomaly_score;
+    aibmc_sensor_override_t ov = {
+        .vbus_override_enabled = false,
+        .vbus_override_val = cur.vbus_present,
+        .thermal_override_enabled = false,
+        .thermal_valid = cur.thermal_valid,
+        .intake_temp_c = cur.intake_temp_c,
+        .exhaust_temp_c = cur.exhaust_temp_c,
+        .anomaly_override_enabled = false,
+        .anomaly_score = cur.anomaly_score,
+    };
 
     char *saveptr = NULL;
     for (char *tok = strtok_r(args, " \t", &saveptr); tok != NULL; tok = strtok_r(NULL, " \t", &saveptr)) {
@@ -79,12 +96,16 @@ static void handle_inject(char *args)
             ov.vbus_override_enabled = true;
             ov.vbus_override_val = (atoi(tok + 5) != 0);
         } else if (strncmp(tok, "VALID=", 6) == 0) {
+            ov.thermal_override_enabled = true;
             ov.thermal_valid = (atoi(tok + 6) != 0);
         } else if (strncmp(tok, "INTAKE=", 7) == 0) {
+            ov.thermal_override_enabled = true;
             ov.intake_temp_c = strtof(tok + 7, NULL);
         } else if (strncmp(tok, "EXHAUST=", 8) == 0) {
+            ov.thermal_override_enabled = true;
             ov.exhaust_temp_c = strtof(tok + 8, NULL);
         } else if (strncmp(tok, "ANOMALY=", 8) == 0) {
+            ov.anomaly_override_enabled = true;
             ov.anomaly_score = strtof(tok + 8, NULL);
         }
     }
@@ -96,6 +117,36 @@ static void handle_inject(char *args)
     print_snapshot_json(&snap, 0);
 }
 
+static void handle_audio_inject(const char *arg)
+{
+    int8_t vec[AI_MLP_N_IN] = {0};
+    if (arg != NULL && strcmp(arg, "WAKE") == 0) {
+        for (uint32_t i = 0; i < AI_MLP_N_IN; ++i) {
+            float v = 36.0f * (i >= 10 && i <= 18 ? 1.0f : 0.0f) + 24.0f * (i >= 38 && i <= 46 ? 1.0f : 0.0f) - 10.0f;
+            vec[i] = (int8_t)v;
+        }
+    } else if (arg != NULL && strcmp(arg, "BURN_IN") == 0) {
+        for (uint32_t i = 0; i < AI_MLP_N_IN; ++i) {
+            float v = (i >= 20 && i <= 32) ? 34.0f : ((i <= 12) ? -18.0f : 0.0f);
+            vec[i] = (int8_t)v;
+        }
+    } else if (arg != NULL && strcmp(arg, "ANOMALY") == 0) {
+        for (uint32_t i = 0; i < AI_MLP_N_IN; ++i) {
+            vec[i] = (i % 4 == 0) ? 30 : ((i % 4 == 2) ? -30 : 12);
+        }
+    } else {
+        for (uint32_t i = 0; i < AI_MLP_N_IN; ++i) {
+            vec[i] = (i < 16) ? (int8_t)(20 - (int8_t)i) : -6;
+        }
+    }
+
+    esp_err_t err = audio_dma_submit_synthetic(vec);
+    vTaskDelay(pdMS_TO_TICKS(30));
+    aibmc_power_snapshot_t snap;
+    power_task_get_snapshot(&snap);
+    print_snapshot_json(&snap, (err == ESP_OK) ? 0 : -1);
+}
+
 static void handle_faults_dump(void)
 {
     aibmc_fault_record_t records[AIBMC_FAULT_LOG_CAPACITY];
@@ -103,27 +154,32 @@ static void handle_faults_dump(void)
     uint32_t total = 0;
     esp_err_t err = nvs_fault_log_read_all(records, AIBMC_FAULT_LOG_CAPACITY, &count, &total);
     if (err != ESP_OK) {
-        printf("{\"status\":-1,\"error\":\"%s\"}\n", esp_err_to_name(err));
-        fflush(stdout);
+        char err_buf[96];
+        snprintf(err_buf, sizeof(err_buf), "{\"status\":-1,\"error\":\"%s\"}", esp_err_to_name(err));
+        emit_line(err_buf);
         return;
     }
 
-    printf("{\"status\":0,\"total_faults\":%lu,\"records\":[", (unsigned long)total);
-    for (uint32_t i = 0; i < count; ++i) {
+    static char out_buf[1536];
+    int pos = snprintf(out_buf, sizeof(out_buf), "{\"status\":0,\"total_faults\":%lu,\"records\":[", (unsigned long)total);
+    for (uint32_t i = 0; i < count && pos > 0 && (size_t)pos < sizeof(out_buf) - 160; ++i) {
         const aibmc_fault_record_t *r = &records[i];
-        printf("%s{\"seq\":%lu,\"ts_ms\":%llu,\"fault\":\"%s\",\"delta_t\":%.2f,"
-               "\"exhaust_c\":%.2f,\"anomaly\":%.3f,\"latency_us\":%lu}",
-               (i > 0) ? "," : "",
-               (unsigned long)r->sequence,
-               (unsigned long long)r->timestamp_ms,
-               power_fsm_fault_name((power_fsm_fault_t)r->fault_code),
-               r->delta_t_c,
-               r->exhaust_temp_c,
-               r->anomaly_score,
-               (unsigned long)r->cutoff_latency_us);
+        pos += snprintf(
+            out_buf + pos,
+            sizeof(out_buf) - (size_t)pos,
+            "%s{\"seq\":%lu,\"ts_ms\":%llu,\"fault\":\"%s\",\"delta_t\":%.2f,"
+            "\"exhaust_c\":%.2f,\"anomaly\":%.3f,\"latency_us\":%lu}",
+            (i > 0) ? "," : "",
+            (unsigned long)r->sequence,
+            (unsigned long long)r->timestamp_ms,
+            power_fsm_fault_name((power_fsm_fault_t)r->fault_code),
+            r->delta_t_c,
+            r->exhaust_temp_c,
+            r->anomaly_score,
+            (unsigned long)r->cutoff_latency_us);
     }
-    printf("]}\n");
-    fflush(stdout);
+    snprintf(out_buf + pos, sizeof(out_buf) - (size_t)pos, "]}");
+    emit_line(out_buf);
 }
 
 static void process_line(char *line)
@@ -144,8 +200,7 @@ static void process_line(char *line)
     }
 
     if (strcmp(line, "PING") == 0) {
-        printf("{\"pong\":true,\"phase\":1}\n");
-        fflush(stdout);
+        emit_line("{\"pong\":true,\"phase\":2}");
         return;
     }
     if (strcmp(line, "STATUS") == 0) {
@@ -158,14 +213,40 @@ static void process_line(char *line)
         handle_inject(args);
         return;
     }
+    if (strcmp(line, "AUDIO_INJECT") == 0) {
+        handle_audio_inject(args);
+        return;
+    }
+    if (strcmp(line, "BACKEND") == 0) {
+        if (args != NULL && strcmp(args, "FPGA") == 0) {
+            inference_router_set_backend(AIBMC_BACKEND_FPGA_SPI);
+        } else {
+            inference_router_set_backend(AIBMC_BACKEND_LOCAL);
+        }
+        char buf[96];
+        snprintf(buf, sizeof(buf), "{\"status\":0,\"backend\":\"%s\"}",
+                 (inference_router_get_backend() == AIBMC_BACKEND_FPGA_SPI) ? "FPGA_SPI" : "LOCAL_ESP_NN");
+        emit_line(buf);
+        return;
+    }
+    if (strcmp(line, "HID_TEST") == 0) {
+        esp_err_t err = tinyusb_bridge_send_bench_macro();
+        char buf[96];
+        snprintf(buf, sizeof(buf), "{\"status\":%d,\"hid_mounted\":%s}",
+                 (err == ESP_OK) ? 0 : -1,
+                 tinyusb_bridge_is_mounted() ? "true" : "false");
+        emit_line(buf);
+        return;
+    }
     if (strcmp(line, "FAULTS") == 0) {
         handle_faults_dump();
         return;
     }
     if (strcmp(line, "CLEAR_FAULTS") == 0) {
         esp_err_t err = nvs_fault_log_clear();
-        printf("{\"status\":%d,\"cleared\":true}\n", (err == ESP_OK) ? 0 : -1);
-        fflush(stdout);
+        char buf[64];
+        snprintf(buf, sizeof(buf), "{\"status\":%d,\"cleared\":true}", (err == ESP_OK) ? 0 : -1);
+        emit_line(buf);
         return;
     }
     if (strcmp(line, "PULSE_TEST") == 0) {
@@ -175,11 +256,12 @@ static void process_line(char *line)
         }
         bool seen_high = false;
         esp_err_t err = power_task_run_pulse_test(width_ms, &seen_high);
-        printf("{\"status\":%d,\"width_ms\":%lu,\"loopback_high\":%s}\n",
-               (err == ESP_OK) ? 0 : -1,
-               (unsigned long)width_ms,
-               seen_high ? "true" : "false");
-        fflush(stdout);
+        char buf[96];
+        snprintf(buf, sizeof(buf), "{\"status\":%d,\"width_ms\":%lu,\"loopback_high\":%s}",
+                 (err == ESP_OK) ? 0 : -1,
+                 (unsigned long)width_ms,
+                 seen_high ? "true" : "false");
+        emit_line(buf);
         return;
     }
 
@@ -201,8 +283,9 @@ static void process_line(char *line)
     } else if (strcmp(line, "RESET") == 0) {
         evt = POWER_EVT_RESET_CUTOFF;
     } else {
-        printf("{\"status\":-99,\"error\":\"unknown_command\",\"cmd\":\"%s\"}\n", line);
-        fflush(stdout);
+        char buf[160];
+        snprintf(buf, sizeof(buf), "{\"status\":-99,\"error\":\"unknown_command\",\"cmd\":\"%s\"}", line);
+        emit_line(buf);
         return;
     }
 
@@ -212,23 +295,22 @@ static void process_line(char *line)
     print_snapshot_json(&snap, (int)st);
 }
 
-static void cdc_cli_loop(void *arg)
+static void uart_stdin_loop(void *arg)
 {
     (void)arg;
     char line[CLI_LINE_MAX];
     size_t idx = 0;
-    ESP_LOGI(TAG, "CDC CLI ready on Core %d", xPortGetCoreID());
 
     while (1) {
         int ch = fgetc(stdin);
         if (ch == EOF) {
-            vTaskDelay(pdMS_TO_TICKS(10));
+            vTaskDelay(pdMS_TO_TICKS(15));
             continue;
         }
         if (ch == '\n' || ch == '\r') {
             if (idx > 0) {
                 line[idx] = '\0';
-                process_line(line);
+                cdc_cli_enqueue_line(line);
                 idx = 0;
             }
         } else if (idx < (sizeof(line) - 1)) {
@@ -239,15 +321,50 @@ static void cdc_cli_loop(void *arg)
     }
 }
 
+static void cdc_cli_worker(void *arg)
+{
+    (void)arg;
+    char line[CLI_LINE_MAX];
+    ESP_LOGI(TAG, "CDC/Console CLI ready on Core %d", xPortGetCoreID());
+
+    while (1) {
+        if (xQueueReceive(s_cmd_queue, line, portMAX_DELAY) == pdTRUE) {
+            process_line(line);
+        }
+    }
+}
+
+void cdc_cli_enqueue_line(const char *line)
+{
+    if (s_cmd_queue == NULL || line == NULL) {
+        return;
+    }
+    char buf[CLI_LINE_MAX];
+    snprintf(buf, sizeof(buf), "%s", line);
+    (void)xQueueSend(s_cmd_queue, buf, 0);
+}
+
 esp_err_t cdc_cli_start(void)
 {
-    BaseType_t ok = xTaskCreatePinnedToCore(
-        cdc_cli_loop,
+    s_cmd_queue = xQueueCreate(CLI_QUEUE_LEN, CLI_LINE_MAX);
+    if (s_cmd_queue == NULL) {
+        return ESP_ERR_NO_MEM;
+    }
+    BaseType_t ok1 = xTaskCreatePinnedToCore(
+        cdc_cli_worker,
         "CDC_CLI",
         CLI_TASK_STACK_BYTES,
         NULL,
         CLI_TASK_PRIORITY,
         NULL,
         CLI_TASK_CORE);
-    return (ok == pdPASS) ? ESP_OK : ESP_ERR_NO_MEM;
+    BaseType_t ok2 = xTaskCreatePinnedToCore(
+        uart_stdin_loop,
+        "UART_Stdin",
+        2560,
+        NULL,
+        CLI_TASK_PRIORITY - 1,
+        NULL,
+        CLI_TASK_CORE);
+    return (ok1 == pdPASS && ok2 == pdPASS) ? ESP_OK : ESP_ERR_NO_MEM;
 }

@@ -1,13 +1,25 @@
 idf_component_register(
     SRCS
         "app_main.c"
+        "audio_dma.c"
         "cdc_cli.c"
+        "inference_router.c"
         "nvs_fault_log.c"
+        "oled_display.c"
+        "onewire_poller.c"
         "power_task.c"
+        "tinyusb_bridge.c"
     INCLUDE_DIRS "."
     REQUIRES
         power_fsm
+        ai_mlp
         nvs_flash
         esp_driver_gpio
+        esp_driver_i2c
+        esp_driver_i2s
         esp_timer
+        espressif__onewire_bus
+        espressif__ds18b20
+        espressif__esp_tinyusb
+        espressif__esp-dsp
 )
