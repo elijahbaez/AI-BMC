@@ -25,6 +25,16 @@ if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
     target_compile_options(ai_mlp PRIVATE -Wall -Wextra -Werror -Wpedantic)
 endif()
 
+add_library(fpga_spi_proto STATIC
+    ${CMAKE_CURRENT_SOURCE_DIR}/../components/fpga_spi_proto/src/fpga_spi_proto.c
+)
+target_include_directories(fpga_spi_proto PUBLIC
+    ${CMAKE_CURRENT_SOURCE_DIR}/../components/fpga_spi_proto/include
+)
+if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(fpga_spi_proto PRIVATE -Wall -Wextra -Werror -Wpedantic)
+endif()
+
 add_executable(test_power_fsm test_power_fsm.c)
 target_link_libraries(test_power_fsm PRIVATE power_fsm)
 if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
@@ -37,6 +47,12 @@ if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
     target_compile_options(test_ai_mlp PRIVATE -Wall -Wextra -Werror -Wpedantic)
 endif()
 
+add_executable(test_fpga_spi_proto test_fpga_spi_proto.c)
+target_link_libraries(test_fpga_spi_proto PRIVATE fpga_spi_proto ai_mlp m)
+if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(test_fpga_spi_proto PRIVATE -Wall -Wextra -Werror -Wpedantic)
+endif()
+
 add_executable(aibmc_sil sil_main.c)
 target_link_libraries(aibmc_sil PRIVATE power_fsm)
 if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
@@ -46,3 +62,4 @@ endif()
 enable_testing()
 add_test(NAME power_fsm_unit_tests COMMAND test_power_fsm)
 add_test(NAME ai_mlp_unit_tests COMMAND test_ai_mlp)
+add_test(NAME fpga_spi_proto_unit_tests COMMAND test_fpga_spi_proto)

@@ -2,6 +2,7 @@
 #include "cdc_cli.h"
 #include "esp_err.h"
 #include "esp_log.h"
+#include "fpga_spi.h"
 #include "inference_router.h"
 #include "nvs_fault_log.h"
 #include "nvs_flash.h"
@@ -29,10 +30,12 @@ void app_main(void)
     ESP_ERROR_CHECK(tinyusb_bridge_start(&cdc_cli_enqueue_line));
     ESP_ERROR_CHECK(onewire_poller_start());
     ESP_ERROR_CHECK(oled_display_start());
+    ESP_ERROR_CHECK(fpga_spi_init());
+    inference_router_register_fpga_hook(&fpga_spi_offload_hook);
     ESP_ERROR_CHECK(audio_dma_start());
     ESP_ERROR_CHECK(inference_router_start());
 
-    ESP_LOGI(TAG, "AI-BMC Phase 2 Dual-Core Bring-Up complete");
-    printf("{\"boot\":true,\"phase\":2,\"target\":\"esp32s3\"}\n");
+    ESP_LOGI(TAG, "AI-BMC Phase 3 Dual-Core + FPGA SPI Bring-Up complete");
+    printf("{\"boot\":true,\"phase\":3,\"target\":\"esp32s3\"}\n");
     fflush(stdout);
 }

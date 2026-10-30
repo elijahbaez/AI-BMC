@@ -3,6 +3,7 @@ idf_component_register(
         "app_main.c"
         "audio_dma.c"
         "cdc_cli.c"
+        "fpga_spi.c"
         "inference_router.c"
         "nvs_fault_log.c"
         "oled_display.c"
@@ -13,10 +14,12 @@ idf_component_register(
     REQUIRES
         power_fsm
         ai_mlp
+        fpga_spi_proto
         nvs_flash
         esp_driver_gpio
         esp_driver_i2c
         esp_driver_i2s
+        esp_driver_spi
         esp_timer
         espressif__onewire_bus
         espressif__ds18b20

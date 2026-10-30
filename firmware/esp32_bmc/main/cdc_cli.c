@@ -1,8 +1,10 @@
 #include "cdc_cli.h"
 
 #include "ai_mlp.h"
+#include "ai_mlp_baseline_weights.h"
 #include "audio_dma.h"
 #include "esp_log.h"
+#include "fpga_spi.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
 #include "freertos/task.h"
@@ -200,7 +202,7 @@ static void process_line(char *line)
     }
 
     if (strcmp(line, "PING") == 0) {
-        emit_line("{\"pong\":true,\"phase\":2}");
+        emit_line("{\"pong\":true,\"phase\":3}");
         return;
     }
     if (strcmp(line, "STATUS") == 0) {
@@ -235,6 +237,70 @@ static void process_line(char *line)
         snprintf(buf, sizeof(buf), "{\"status\":%d,\"hid_mounted\":%s}",
                  (err == ESP_OK) ? 0 : -1,
                  tinyusb_bridge_is_mounted() ? "true" : "false");
+        emit_line(buf);
+        return;
+    }
+    if (strcmp(line, "FPGA_PROBE") == 0) {
+        fpga_probe_info_t info;
+        esp_err_t err = fpga_spi_probe(&info);
+        char buf[220];
+        snprintf(buf, sizeof(buf),
+                 "{\"status\":%d,\"link_ok\":%s,\"hw_id\":\"0x%02X\",\"ready_magic\":\"0x%08lX\","
+                 "\"ready_ok\":%s,\"vga_ok\":%s,\"host_infers\":%lu,\"rx_count\":%u}",
+                 (err == ESP_OK) ? 0 : -1,
+                 info.link_ok ? "true" : "false",
+                 (unsigned)info.status.hw_id,
+                 (unsigned long)info.ready_magic,
+                 info.ready_magic_ok ? "true" : "false",
+                 info.vga_magic_ok ? "true" : "false",
+                 (unsigned long)info.host_infers,
+                 (unsigned)info.status.rx_count);
+        emit_line(buf);
+        return;
+    }
+    if (strcmp(line, "FPGA_INFER") == 0) {
+        fpga_infer_result_t res;
+        esp_err_t err = fpga_spi_infer(g_baseline_default_input, true, &res);
+        char buf[240];
+        snprintf(buf, sizeof(buf),
+                 "{\"status\":%d,\"success\":%s,\"used_irq\":%s,\"pred_class\":%lu,\"match_ok\":%lu,"
+                 "\"simd_cycles\":%lu,\"scalar_cycles\":%lu,\"roundtrip_us\":%lu,"
+                 "\"scores\":[%ld,%ld,%ld,%ld]}",
+                 (err == ESP_OK) ? 0 : -1,
+                 res.success ? "true" : "false",
+                 res.used_irq ? "true" : "false",
+                 (unsigned long)res.pred_class,
+                 (unsigned long)res.match_ok,
+                 (unsigned long)res.simd_cycles,
+                 (unsigned long)res.scalar_cycles,
+                 (unsigned long)res.roundtrip_us,
+                 (long)res.scores[0], (long)res.scores[1],
+                 (long)res.scores[2], (long)res.scores[3]);
+        emit_line(buf);
+        return;
+    }
+    if (strcmp(line, "FPGA_BENCH") == 0) {
+        uint32_t iters = (args != NULL && atoi(args) > 0) ? (uint32_t)atoi(args) : 10U;
+        if (iters > 200U) {
+            iters = 200U;
+        }
+        fpga_benchmark_report_t rep;
+        esp_err_t err = fpga_spi_benchmark(iters, &rep);
+        char buf[260];
+        snprintf(buf, sizeof(buf),
+                 "{\"status\":%d,\"iterations\":%lu,\"fpga_ok\":%lu,\"parity_matches\":%lu,"
+                 "\"local_us\":%lu,\"local_cycles\":%lu,\"fpga_simd_us\":%lu,\"fpga_simd_cycles\":%lu,"
+                 "\"fpga_scalar_us\":%lu,\"fpga_scalar_cycles\":%lu}",
+                 (err == ESP_OK) ? 0 : -1,
+                 (unsigned long)rep.iterations,
+                 (unsigned long)rep.fpga_ok_count,
+                 (unsigned long)rep.parity_matches,
+                 (unsigned long)rep.avg_local_us,
+                 (unsigned long)rep.avg_local_cycles,
+                 (unsigned long)rep.avg_fpga_simd_us,
+                 (unsigned long)rep.avg_fpga_simd_cycles,
+                 (unsigned long)rep.avg_fpga_scalar_us,
+                 (unsigned long)rep.avg_fpga_scalar_cycles);
         emit_line(buf);
         return;
     }

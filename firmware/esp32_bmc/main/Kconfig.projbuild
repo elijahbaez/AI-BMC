@@ -53,6 +53,38 @@ menu "AI-BMC Hardware & Safety Configuration"
         range 1 48
         default 16
 
+    config AIBMC_GPIO_FPGA_CS_N
+        int "Basys 3 Pmod JA1 CS_n GPIO"
+        range 1 48
+        default 10
+
+    config AIBMC_GPIO_FPGA_MOSI
+        int "Basys 3 Pmod JA2 MOSI GPIO"
+        range 1 48
+        default 11
+
+    config AIBMC_GPIO_FPGA_SCLK
+        int "Basys 3 Pmod JA4 SCLK GPIO"
+        range 1 48
+        default 12
+
+    config AIBMC_GPIO_FPGA_MISO
+        int "Basys 3 Pmod JA3 MISO GPIO"
+        range 1 48
+        default 13
+
+    config AIBMC_GPIO_FPGA_DONE_IRQ
+        int "Basys 3 Pmod JA7 DONE_IRQ GPIO"
+        range 1 48
+        default 21
+
+    config AIBMC_FPGA_SPI_CLK_HZ
+        int "FPGA SPI Clock Rate (Hz)"
+        range 100000 12000000
+        default 8000000
+        help
+            Recommended production clock on DuPont jumper wires is 4-10 MHz.
+
     config AIBMC_DELTA_T_LIMIT_TENTHS_C
         int "Thermal Delta-T Cutoff Limit (tenths of deg C)"
         range 50 600
