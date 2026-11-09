@@ -5,6 +5,7 @@
 #include "audio_dma.h"
 #include "esp_log.h"
 #include "fpga_spi.h"
+#include "spi_stress_test.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
 #include "freertos/task.h"
@@ -202,7 +203,7 @@ static void process_line(char *line)
     }
 
     if (strcmp(line, "PING") == 0) {
-        emit_line("{\"pong\":true,\"phase\":3}");
+        emit_line("{\"pong\":true,\"phase\":4}");
         return;
     }
     if (strcmp(line, "STATUS") == 0) {
@@ -301,6 +302,26 @@ static void process_line(char *line)
                  (unsigned long)rep.avg_fpga_simd_cycles,
                  (unsigned long)rep.avg_fpga_scalar_us,
                  (unsigned long)rep.avg_fpga_scalar_cycles);
+        emit_line(buf);
+        return;
+    }
+    if (strcmp(line, "SPI_STRESS") == 0) {
+        uint32_t iters = (args != NULL && atoi(args) > 0) ? (uint32_t)atoi(args) : 100U;
+        if (iters > 2000U) {
+            iters = 2000U;
+        }
+        spi_stress_report_t rep;
+        esp_err_t err = fpga_spi_run_stress_suite(iters, &rep);
+        char buf[220];
+        snprintf(buf, sizeof(buf),
+                 "{\"status\":%d,\"iterations\":%lu,\"dram_bursts\":%lu,\"infer_bursts\":%lu,"
+                 "\"err_injections\":%lu,\"failures\":%lu}",
+                 (err == ESP_OK) ? 0 : -1,
+                 (unsigned long)rep.iterations,
+                 (unsigned long)rep.dram_bursts_passed,
+                 (unsigned long)rep.infer_bursts_passed,
+                 (unsigned long)rep.error_injections_passed,
+                 (unsigned long)rep.failures);
         emit_line(buf);
         return;
     }

@@ -62,6 +62,7 @@ bool fpga_spi_offload_hook(
     int32_t out_scores[AI_MLP_N_OUT],
     uint32_t *out_cycles);
 esp_err_t fpga_spi_benchmark(uint32_t iterations, fpga_benchmark_report_t *out_report);
+esp_err_t fpga_spi_run_stress_suite(uint32_t iterations, void *out_stress_report);
 
 #ifdef __cplusplus
 }

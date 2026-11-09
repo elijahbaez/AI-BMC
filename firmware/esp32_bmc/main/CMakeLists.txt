@@ -10,7 +10,10 @@ idf_component_register(
         "onewire_poller.c"
         "power_task.c"
         "tinyusb_bridge.c"
-    INCLUDE_DIRS "."
+        "${CMAKE_CURRENT_LIST_DIR}/../../../verification/spi_stress_test.c"
+    INCLUDE_DIRS
+        "."
+        "${CMAKE_CURRENT_LIST_DIR}/../../../verification"
     REQUIRES
         power_fsm
         ai_mlp

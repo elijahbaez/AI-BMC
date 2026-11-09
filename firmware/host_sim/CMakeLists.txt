@@ -53,6 +53,18 @@ if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
     target_compile_options(test_fpga_spi_proto PRIVATE -Wall -Wextra -Werror -Wpedantic)
 endif()
 
+add_executable(test_spi_stress
+    test_spi_stress.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/../../verification/spi_stress_test.c
+)
+target_include_directories(test_spi_stress PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/../../verification
+)
+target_link_libraries(test_spi_stress PRIVATE fpga_spi_proto ai_mlp m)
+if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(test_spi_stress PRIVATE -Wall -Wextra -Werror -Wpedantic)
+endif()
+
 add_executable(aibmc_sil sil_main.c)
 target_link_libraries(aibmc_sil PRIVATE power_fsm)
 if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
@@ -63,3 +75,4 @@ enable_testing()
 add_test(NAME power_fsm_unit_tests COMMAND test_power_fsm)
 add_test(NAME ai_mlp_unit_tests COMMAND test_ai_mlp)
 add_test(NAME fpga_spi_proto_unit_tests COMMAND test_fpga_spi_proto)
+add_test(NAME spi_stress_unit_tests COMMAND test_spi_stress)

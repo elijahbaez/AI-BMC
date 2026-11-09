@@ -11,6 +11,7 @@
 #include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "sdkconfig.h"
+#include "spi_stress_test.h"
 
 #include <string.h>
 
@@ -395,4 +396,53 @@ esp_err_t fpga_spi_benchmark(uint32_t iterations, fpga_benchmark_report_t *out_r
         out_report->avg_fpga_scalar_cycles = (uint32_t)(sum_scalar_cyc / out_report->fpga_ok_count);
     }
     return ESP_OK;
+}
+
+static int esp_stress_set_clk(void *ctx, int clock_hz)
+{
+    (void)ctx;
+    return (fpga_spi_set_clock_hz(clock_hz) == ESP_OK) ? 0 : -1;
+}
+
+static int esp_stress_xfer(
+    void *ctx,
+    const uint8_t *tx,
+    uint8_t *rx,
+    size_t len,
+    bool mid_frame_cs_abort)
+{
+    (void)ctx;
+    /* Truncate to 2 bytes so CS_n deasserts mid-header before payload bytes arrive. */
+    size_t xfer_len = (mid_frame_cs_abort && len > 2U) ? 2U : len;
+    return (fpga_spi_raw_txrx(tx, rx, xfer_len) == ESP_OK) ? 0 : -1;
+}
+
+static bool esp_stress_wait_done(void *ctx, uint32_t timeout_ms)
+{
+    (void)ctx;
+    if (xSemaphoreTake(s_done_sem, pdMS_TO_TICKS(timeout_ms)) == pdTRUE) {
+        return true;
+    }
+    for (uint32_t i = 0; i < timeout_ms; ++i) {
+        fpga_spi_status_t st;
+        if (fpga_spi_read_status(&st) == ESP_OK && st.hw_id == FPGA_HW_ID_EXPECTED && st.done) {
+            return true;
+        }
+        vTaskDelay(pdMS_TO_TICKS(1));
+    }
+    return false;
+}
+
+esp_err_t fpga_spi_run_stress_suite(uint32_t iterations, void *out_stress_report)
+{
+    if (!s_initialized || out_stress_report == NULL || iterations == 0U) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    spi_stress_ops_t ops = {
+        .set_clock_hz = esp_stress_set_clk,
+        .xfer = esp_stress_xfer,
+        .wait_done = esp_stress_wait_done,
+    };
+    int rc = spi_stress_run(&ops, NULL, iterations, 0x20261215U, (spi_stress_report_t *)out_stress_report);
+    return (rc == 0) ? ESP_OK : ESP_FAIL;
 }
