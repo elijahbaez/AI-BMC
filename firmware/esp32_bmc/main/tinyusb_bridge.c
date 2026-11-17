@@ -18,7 +18,7 @@
 static const char *TAG = "tinyusb_bridge";
 
 #define TUSB_BRIDGE_CORE        0
-#define TUSB_BRIDGE_STACK       4096
+#define TUSB_BRIDGE_STACK       5120
 #define TUSB_BRIDGE_PRIO        4
 #define TELEMETRY_PERIOD_MS     1000U
 

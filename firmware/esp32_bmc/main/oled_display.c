@@ -18,9 +18,11 @@ static const char *TAG = "oled_display";
 #define OLED_HEIGHT         64
 #define OLED_PAGES          (OLED_HEIGHT / 8)
 #define OLED_TASK_CORE      0
-#define OLED_TASK_STACK     3072
+#define OLED_TASK_STACK     6144
 #define OLED_TASK_PRIO      3
 #define OLED_REFRESH_MS     500U
+
+static uint8_t s_fb[OLED_PAGES][OLED_WIDTH];
 
 /* Compact 5x7 uppercase/ASCII glyphs for OLED status lines (columns MSB-bottom). */
 static void glyph_5x7(char ch, uint8_t out[5])
@@ -173,34 +175,37 @@ static void oled_task_loop(void *arg)
     i2c_master_dev_handle_t dev = NULL;
     if (i2c_master_bus_add_device(bus, &dev_cfg, &dev) != ESP_OK || ssd1306_init(dev) != ESP_OK) {
         ESP_LOGW(TAG, "SSD1306 not detected at 0x%02X; OLED disabled", OLED_I2C_ADDR);
+        if (dev != NULL) {
+            (void)i2c_master_bus_rm_device(dev);
+        }
+        (void)i2c_del_master_bus(bus);
         vTaskDelete(NULL);
         return;
     }
 
     ESP_LOGI(TAG, "SSD1306 OLED active on SDA=%d SCL=%d", AIBMC_PIN_I2C_SDA, AIBMC_PIN_I2C_SCL);
 
-    uint8_t fb[OLED_PAGES][OLED_WIDTH];
     bool flash_inv = false;
     while (1) {
         aibmc_power_snapshot_t snap;
         power_task_get_snapshot(&snap);
 
-        memset(fb, 0, sizeof(fb));
+        memset(s_fb, 0, sizeof(s_fb));
         char buf[24];
         snprintf(buf, sizeof(buf), "AI-BMC %s", power_fsm_state_name(snap.state));
-        draw_line(fb, 0, buf);
+        draw_line(s_fb, 0, buf);
         snprintf(buf, sizeof(buf), "IN:%.1fC EX:%.1fC", snap.intake_temp_c, snap.exhaust_temp_c);
-        draw_line(fb, 2, buf);
+        draw_line(s_fb, 2, buf);
         snprintf(buf, sizeof(buf), "DT:%.1fC ANOM:%.2f", snap.delta_t_c, snap.anomaly_score);
-        draw_line(fb, 3, buf);
+        draw_line(s_fb, 3, buf);
         snprintf(buf, sizeof(buf), "AI:%s", snap.inference_backend);
-        draw_line(fb, 5, buf);
+        draw_line(s_fb, 5, buf);
         snprintf(buf, sizeof(buf), "CYC:%lu VBUS:%d",
                  (unsigned long)snap.last_infer_cycles, snap.vbus_present ? 1 : 0);
-        draw_line(fb, 6, buf);
+        draw_line(s_fb, 6, buf);
         if (snap.state == POWER_STATE_EMERGENCY_CUTOFF) {
             snprintf(buf, sizeof(buf), "!! %s !!", power_fsm_fault_name(snap.last_fault));
-            draw_line(fb, 7, buf);
+            draw_line(s_fb, 7, buf);
             flash_inv = !flash_inv;
             (void)ssd1306_cmd(dev, flash_inv ? 0xA7 : 0xA6);
         } else if (flash_inv) {
@@ -208,7 +213,7 @@ static void oled_task_loop(void *arg)
             (void)ssd1306_cmd(dev, 0xA6);
         }
 
-        (void)ssd1306_flush(dev, fb);
+        (void)ssd1306_flush(dev, s_fb);
         vTaskDelay(pdMS_TO_TICKS(OLED_REFRESH_MS));
     }
 }

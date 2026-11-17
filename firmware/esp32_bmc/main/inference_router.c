@@ -11,7 +11,7 @@
 static const char *TAG = "inference_router";
 
 #define INFER_TASK_CORE       1
-#define INFER_TASK_STACK      4096
+#define INFER_TASK_STACK      6144
 #define INFER_TASK_PRIO       5
 #define VOICE_DEBOUNCE_FRAMES 2U
 

@@ -11,7 +11,7 @@
 static const char *TAG = "onewire_poller";
 
 #define ONEWIRE_TASK_CORE        0
-#define ONEWIRE_TASK_STACK_BYTES 4096
+#define ONEWIRE_TASK_STACK_BYTES 5120
 #define ONEWIRE_TASK_PRIORITY    5
 #define ONEWIRE_MAX_PROBES       3
 #define ONEWIRE_POLL_PERIOD_MS   1000U

@@ -21,9 +21,10 @@
 
 static const char *TAG = "cdc_cli";
 
-#define CLI_TASK_CORE         0
-#define CLI_TASK_STACK_BYTES  4096
-#define CLI_TASK_PRIORITY     4
+#define CLI_TASK_CORE          0
+#define CLI_TASK_STACK_BYTES   8192
+#define UART_STDIN_STACK_BYTES 4096
+#define CLI_TASK_PRIORITY      4
 #define CLI_LINE_MAX          256
 #define CLI_QUEUE_LEN         16
 
@@ -448,7 +449,7 @@ esp_err_t cdc_cli_start(void)
     BaseType_t ok2 = xTaskCreatePinnedToCore(
         uart_stdin_loop,
         "UART_Stdin",
-        2560,
+        UART_STDIN_STACK_BYTES,
         NULL,
         CLI_TASK_PRIORITY - 1,
         NULL,

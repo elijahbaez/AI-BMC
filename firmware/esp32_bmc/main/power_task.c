@@ -17,7 +17,7 @@
 static const char *TAG = "power_task";
 
 #define POWER_TASK_CORE         0
-#define POWER_TASK_STACK_BYTES  4096
+#define POWER_TASK_STACK_BYTES  6144
 #define POWER_TASK_PRIORITY     (configMAX_PRIORITIES - 2)
 #define POWER_TASK_PERIOD_MS    10U
 #define POWER_EVT_QUEUE_LEN     8
