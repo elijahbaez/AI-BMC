@@ -17,6 +17,7 @@ static const char *TAG = "inference_router";
 
 static volatile aibmc_infer_backend_t s_backend = AIBMC_BACKEND_LOCAL;
 static volatile aibmc_fpga_offload_fn_t s_fpga_hook = NULL;
+static volatile bool s_voice_wake_enabled = true;
 
 static void inference_router_loop(void *arg)
 {
@@ -35,6 +36,8 @@ static void inference_router_loop(void *arg)
     while (1) {
         aibmc_audio_frame_t frame;
         if (!audio_dma_receive_frame(&frame, 500U)) {
+            wake_streak = 0;
+            burn_streak = 0;
             continue;
         }
 
@@ -57,6 +60,12 @@ static void inference_router_loop(void *arg)
         float anom = ai_mlp_anomaly_score(scores);
 
         power_task_update_live_inference(pred, anom, backend_label, cycles);
+
+        if (!s_voice_wake_enabled && !frame.synthetic) {
+            wake_streak = 0;
+            burn_streak = 0;
+            continue;
+        }
 
         if (pred == AI_CLASS_WAKE_BOOT) {
             wake_streak++;
@@ -108,6 +117,16 @@ void inference_router_set_backend(aibmc_infer_backend_t backend)
 aibmc_infer_backend_t inference_router_get_backend(void)
 {
     return s_backend;
+}
+
+void inference_router_set_voice_wake_enabled(bool enabled)
+{
+    s_voice_wake_enabled = enabled;
+}
+
+bool inference_router_get_voice_wake_enabled(void)
+{
+    return s_voice_wake_enabled;
 }
 
 void inference_router_register_fpga_hook(aibmc_fpga_offload_fn_t fn)

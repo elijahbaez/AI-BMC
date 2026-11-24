@@ -221,6 +221,16 @@ static void process_line(char *line)
         handle_audio_inject(args);
         return;
     }
+    if (strcmp(line, "AUDIO_WAKE") == 0) {
+        if (args != NULL && (*args == '0' || *args == '1')) {
+            inference_router_set_voice_wake_enabled(*args == '1');
+        }
+        char buf[64];
+        snprintf(buf, sizeof(buf), "{\"status\":0,\"audio_wake\":%s}",
+                 inference_router_get_voice_wake_enabled() ? "true" : "false");
+        emit_line(buf);
+        return;
+    }
     if (strcmp(line, "BACKEND") == 0) {
         if (args != NULL && strcmp(args, "FPGA") == 0) {
             inference_router_set_backend(AIBMC_BACKEND_FPGA_SPI);

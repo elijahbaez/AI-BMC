@@ -1,6 +1,7 @@
 #include "audio_dma.h"
 
 #include "board_pins.h"
+#include "driver/gpio.h"
 #include "driver/i2s_std.h"
 #include "dsps_fft2r.h"
 #include "dsps_wind_hann.h"
@@ -20,17 +21,38 @@ static const char *TAG = "audio_dma";
 #define AUDIO_SAMPLE_RATE_HZ   16000
 #define AUDIO_FFT_N            512
 #define AUDIO_FRAME_QUEUE_LEN  4
+#define AUDIO_MIN_PP_24BIT     256
 
 static QueueHandle_t s_frame_queue = NULL;
 static float s_hann[AUDIO_FFT_N];
 static float s_fft_buf[AUDIO_FFT_N * 2];
 static int32_t s_pcm_raw[AUDIO_FFT_N];
 
-static void extract_mfcc_int8(const int32_t *pcm, int8_t out_feat[AI_MLP_N_IN])
+static bool is_active_audio_frame(const int32_t *pcm, int32_t *out_mean)
+{
+    int32_t min_s = INT32_MAX;
+    int32_t max_s = INT32_MIN;
+    int64_t sum = 0;
+
+    for (int i = 0; i < AUDIO_FFT_N; ++i) {
+        int32_t s = pcm[i] >> 8;
+        if (s < min_s) min_s = s;
+        if (s > max_s) max_s = s;
+        sum += s;
+    }
+
+    if (out_mean != NULL) {
+        *out_mean = (int32_t)(sum / AUDIO_FFT_N);
+    }
+    /* Reject silent/tied/floating-rail frames (zero variance or sub-floor peak-to-peak). */
+    return ((int64_t)max_s - (int64_t)min_s) >= AUDIO_MIN_PP_24BIT;
+}
+
+static void extract_mfcc_int8(const int32_t *pcm, int32_t dc_mean, int8_t out_feat[AI_MLP_N_IN])
 {
     for (int i = 0; i < AUDIO_FFT_N; ++i) {
         /* INMP441 places 24-bit signed sample MSB-aligned in 32-bit I2S slot. */
-        float sample = (float)(pcm[i] >> 8) / 8388608.0f;
+        float sample = (float)((pcm[i] >> 8) - dc_mean) / 8388608.0f;
         s_fft_buf[2 * i] = sample * s_hann[i];
         s_fft_buf[2 * i + 1] = 0.0f;
     }
@@ -94,9 +116,15 @@ static void audio_dma_loop(void *arg)
     };
     std_cfg.slot_cfg.slot_mask = I2S_STD_SLOT_LEFT;
 
-    if (i2s_channel_init_std_mode(rx_chan, &std_cfg) != ESP_OK ||
-        i2s_channel_enable(rx_chan) != ESP_OK) {
-        ESP_LOGW(TAG, "I2S std mode enable failed; synthetic audio mode only");
+    if (i2s_channel_init_std_mode(rx_chan, &std_cfg) != ESP_OK) {
+        ESP_LOGW(TAG, "I2S std mode init failed; synthetic audio mode only");
+        (void)i2s_del_channel(rx_chan);
+        vTaskDelete(NULL);
+        return;
+    }
+    (void)gpio_set_pull_mode(AIBMC_PIN_I2S_DOUT, GPIO_PULLDOWN_ONLY);
+    if (i2s_channel_enable(rx_chan) != ESP_OK) {
+        ESP_LOGW(TAG, "I2S channel enable failed; synthetic audio mode only");
         (void)i2s_del_channel(rx_chan);
         vTaskDelete(NULL);
         return;
@@ -109,9 +137,12 @@ static void audio_dma_loop(void *arg)
         size_t bytes_read = 0;
         esp_err_t err = i2s_channel_read(rx_chan, s_pcm_raw, sizeof(s_pcm_raw), &bytes_read, 100);
         if (err == ESP_OK && bytes_read == sizeof(s_pcm_raw)) {
-            aibmc_audio_frame_t frame = {.synthetic = false};
-            extract_mfcc_int8(s_pcm_raw, frame.features);
-            (void)xQueueSend(s_frame_queue, &frame, 0);
+            int32_t dc_mean = 0;
+            if (is_active_audio_frame(s_pcm_raw, &dc_mean)) {
+                aibmc_audio_frame_t frame = {.synthetic = false};
+                extract_mfcc_int8(s_pcm_raw, dc_mean, frame.features);
+                (void)xQueueSend(s_frame_queue, &frame, 0);
+            }
         } else {
             vTaskDelay(pdMS_TO_TICKS(20));
         }

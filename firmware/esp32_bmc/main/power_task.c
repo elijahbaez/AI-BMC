@@ -55,6 +55,7 @@ static uint32_t s_live_cycles = 0;
 
 static aibmc_power_snapshot_t s_snapshot;
 static uint32_t s_last_cutoff_latency_us = 0;
+static bool s_pulse_test_active = false;
 
 static uint64_t now_ms(void)
 {
@@ -114,7 +115,14 @@ static void apply_outputs_and_snapshot(
     uint64_t step_start_us,
     uint64_t step_ms)
 {
-    gpio_set_level(AIBMC_PIN_PWR_SW, outputs->pwr_sw_level ? 1 : 0);
+    bool pulse_test_busy = false;
+    portENTER_CRITICAL(&s_lock);
+    pulse_test_busy = s_pulse_test_active;
+    portEXIT_CRITICAL(&s_lock);
+
+    if (!pulse_test_busy) {
+        gpio_set_level(AIBMC_PIN_PWR_SW, outputs->pwr_sw_level ? 1 : 0);
+    }
     uint64_t gpio_written_us = (uint64_t)esp_timer_get_time();
 
     if (outputs->log_fault_to_nvs) {
@@ -146,12 +154,13 @@ static void apply_outputs_and_snapshot(
     }
 
     bool loopback = (gpio_get_level(AIBMC_PIN_HIL_LOOPBACK) != 0);
+    bool effective_pwr_sw = pulse_test_busy ? (gpio_get_level(AIBMC_PIN_PWR_SW) != 0) : outputs->pwr_sw_level;
 
     portENTER_CRITICAL(&s_lock);
     s_snapshot.state = s_fsm.state;
     s_snapshot.last_fault = s_fsm.last_fault;
     s_snapshot.vbus_present = inputs->vbus_present;
-    s_snapshot.pwr_sw_level = outputs->pwr_sw_level;
+    s_snapshot.pwr_sw_level = effective_pwr_sw;
     s_snapshot.loopback_level = loopback;
     s_snapshot.pulse_active = s_fsm.pulse_active;
     s_snapshot.pulse_duration_ms = s_fsm.pulse_duration_ms;
@@ -327,10 +336,21 @@ esp_err_t power_task_run_pulse_test(uint32_t width_ms, bool *out_loopback_seen_h
         return ESP_ERR_TIMEOUT;
     }
 
+    (void)gpio_set_direction(AIBMC_PIN_HIL_LOOPBACK, GPIO_MODE_INPUT);
+    (void)gpio_set_pull_mode(AIBMC_PIN_HIL_LOOPBACK, GPIO_PULLDOWN_ONLY);
+
+    portENTER_CRITICAL(&s_lock);
+    s_pulse_test_active = true;
+    portEXIT_CRITICAL(&s_lock);
+
     gpio_set_level(AIBMC_PIN_PWR_SW, 1);
     vTaskDelay(pdMS_TO_TICKS(width_ms));
     bool seen_high = (gpio_get_level(AIBMC_PIN_HIL_LOOPBACK) != 0);
     gpio_set_level(AIBMC_PIN_PWR_SW, 0);
+
+    portENTER_CRITICAL(&s_lock);
+    s_pulse_test_active = false;
+    portEXIT_CRITICAL(&s_lock);
 
     *out_loopback_seen_high = seen_high;
     xSemaphoreGive(s_rpc_mutex);

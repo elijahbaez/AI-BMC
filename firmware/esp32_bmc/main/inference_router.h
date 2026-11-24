@@ -24,6 +24,8 @@ typedef bool (*aibmc_fpga_offload_fn_t)(
 esp_err_t inference_router_start(void);
 void inference_router_set_backend(aibmc_infer_backend_t backend);
 aibmc_infer_backend_t inference_router_get_backend(void);
+void inference_router_set_voice_wake_enabled(bool enabled);
+bool inference_router_get_voice_wake_enabled(void);
 void inference_router_register_fpga_hook(aibmc_fpga_offload_fn_t fn);
 
 #ifdef __cplusplus
