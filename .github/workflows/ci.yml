@@ -1,0 +1,77 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  host-sim-and-verification:
+    name: Host C11 Tests & HIL Golden Scoreboard
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build tools
+        run: sudo apt-get update && sudo apt-get install -y cmake ninja-build gcc
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Python dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r verification/requirements.txt -r host/collector/requirements.txt
+
+      - name: Configure and build host_sim
+        run: |
+          cmake -S firmware/host_sim -B firmware/host_sim/build -G Ninja
+          cmake --build firmware/host_sim/build
+
+      - name: Run C11 unit tests (CTest)
+        run: ctest --test-dir firmware/host_sim/build --output-on-failure
+
+      - name: Run 1,000-seed HIL golden scoreboard regression
+        run: |
+          python verification/hil_runner.py \
+            --seeds 1000 \
+            --sil-bin firmware/host_sim/build/aibmc_sil
+
+      - name: Run pytest suite (verification, ml, collector)
+        run: pytest verification/ ml/ host/collector/ -v
+
+  dashboard:
+    name: React Dashboard Build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: host/dashboard/package-lock.json
+
+      - name: Install dependencies and build
+        working-directory: host/dashboard
+        run: |
+          npm ci
+          npm run build
+
+  nvml-daemon:
+    name: Rust NVML Daemon Build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build Rust daemon
+        working-directory: host/nvml_daemon
+        run: cargo build --release
+
+      - name: Smoke test mock telemetry
+        working-directory: host/nvml_daemon
+        run: ./target/release/aibmc_nvml_daemon --mock --ticks 1
