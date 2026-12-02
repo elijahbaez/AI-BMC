@@ -4,21 +4,11 @@ Out-of-band baseboard management controller built on an ESP32-S3 powered from `+
 
 ## Photos & Telemetry
 
-Drop images into the folders below and uncomment the Markdown lines when ready:
-
-- Hardware photos: `docs/images/hardware/`
-- Telemetry / dashboard / test screenshots: `docs/images/telemetry/`
-
-<!--
 ### Hardware
 ![Bench setup](docs/images/hardware/bench-setup.jpg)
-![Wiring closeup](docs/images/hardware/wiring.jpg)
 
-### Telemetry & Verification
-![Dashboard](docs/images/telemetry/dashboard.png)
-![OLED readout](docs/images/telemetry/oled.jpg)
-![HIL output](docs/images/telemetry/hil-output.png)
--->
+### Telemetry
+![Dashboard](docs/images/telemetry/dashboard.jpg)
 
 ## Hardware
 
