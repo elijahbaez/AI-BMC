@@ -218,41 +218,195 @@ def _simulator_worker(store: TelemetryStore, stop_evt: threading.Event) -> None:
         stop_evt.wait(1.0)
 
 
-def _serial_worker(store: TelemetryStore, port: str, baud: int, stop_evt: threading.Event) -> None:
-    if serial is None:
-        raise RuntimeError("pyserial is required for --port mode")
-    while not stop_evt.is_set():
-        try:
-            with serial.Serial(port, baudrate=baud, timeout=1.0) as ser:
-                while not stop_evt.is_set():
-                    raw = ser.readline().decode("utf-8", errors="replace")
-                    parsed = parse_telemetry_line(raw)
-                    if parsed is not None:
-                        store.ingest(parsed)
-        except Exception:
-            stop_evt.wait(2.0)
+ALLOWED_COMMANDS = {
+    "PING",
+    "STATUS",
+    "BOOT",
+    "WAKE",
+    "SLEEP",
+    "START_BURN_IN",
+    "STOP_BURN_IN",
+    "ESTOP",
+    "CRC_FAULT",
+    "RESET",
+    "PULSE_TEST",
+    "AUDIO_WAKE",
+    "AUDIO_INJECT",
+    "AUDIO_DUMP",
+    "BACKEND",
+    "FPGA_PROBE",
+    "FPGA_INFER",
+    "FPGA_BENCH",
+    "SPI_STRESS",
+    "FAULTS",
+    "CLEAR_FAULTS",
+    "INJECT",
+    "HID_TEST",
+}
 
 
-def create_app(store: TelemetryStore | None = None, mode: str = "none", port: str = "", baud: int = 115200) -> FastAPI:
+def is_allowed_command(cmd: str) -> bool:
+    parts = cmd.strip().split()
+    return bool(parts) and parts[0].upper() in ALLOWED_COMMANDS
+
+
+def _is_command_reply(obj: dict[str, Any]) -> bool:
+    return any(k in obj for k in ("status", "pong", "features", "records"))
+
+
+def _reply_matches_cmd(cmd: str, obj: dict[str, Any]) -> bool:
+    verb = cmd.strip().split()[0].upper()
+    if verb == "PING":
+        return "pong" in obj
+    if verb == "AUDIO_DUMP":
+        return "features" in obj or "status" in obj
+    if verb == "FAULTS":
+        return "records" in obj or "status" in obj
+    return "status" in obj
+
+
+class SerialBridge:
+    """Thread-safe serial reader + command sender (dtr/rts low so board never resets)."""
+
+    def __init__(self, store: TelemetryStore, port: str, baud: int = 115200, assert_dtr: bool = False) -> None:
+        self._store = store
+        self._port = port
+        self._baud = baud
+        self._assert_dtr = assert_dtr
+        self._ser: Any = None
+        self._cmd_lock = threading.Lock()
+        self._wait_lock = threading.Lock()
+        self._pending_cmd = ""
+        self._pending_evt: threading.Event | None = None
+        self._pending_reply: dict[str, Any] | None = None
+
+    def run(self, stop_evt: threading.Event) -> None:
+        if serial is None:
+            raise RuntimeError("pyserial is required for --port mode")
+        while not stop_evt.is_set():
+            try:
+                ser = serial.Serial()
+                ser.port = self._port
+                ser.baudrate = self._baud
+                ser.timeout = 0.25
+                ser.dtr = self._assert_dtr
+                ser.rts = False
+                ser.open()
+                self._ser = ser
+                try:
+                    while not stop_evt.is_set():
+                        raw = ser.readline().decode("utf-8", errors="replace").strip()
+                        if not raw or not raw.startswith("{"):
+                            continue
+                        try:
+                            obj = json.loads(raw)
+                        except json.JSONDecodeError:
+                            continue
+                        if _is_command_reply(obj):
+                            with self._wait_lock:
+                                if (
+                                    self._pending_evt is not None
+                                    and not self._pending_evt.is_set()
+                                    and _reply_matches_cmd(self._pending_cmd, obj)
+                                ):
+                                    self._pending_reply = obj
+                                    self._pending_evt.set()
+                        else:
+                            parsed = parse_telemetry_line(raw)
+                            if parsed is not None:
+                                self._store.ingest(parsed)
+                finally:
+                    self._ser = None
+                    ser.close()
+            except Exception:
+                stop_evt.wait(1.5)
+
+    def send_command(self, cmd: str, timeout: float = 4.0) -> dict[str, Any]:
+        clean = cmd.strip()
+        if not is_allowed_command(clean):
+            return {"ok": False, "error": "command_not_allowed"}
+        with self._cmd_lock:
+            ser = self._ser
+            if ser is None or not getattr(ser, "is_open", False):
+                return {"ok": False, "error": "serial_not_connected"}
+            evt = threading.Event()
+            with self._wait_lock:
+                self._pending_cmd = clean
+                self._pending_evt = evt
+                self._pending_reply = None
+            try:
+                ser.write((clean + "\n").encode("utf-8"))
+                ser.flush()
+            except Exception as exc:
+                with self._wait_lock:
+                    self._pending_evt = None
+                return {"ok": False, "error": str(exc)}
+            if not evt.wait(timeout):
+                with self._wait_lock:
+                    self._pending_evt = None
+                return {"ok": False, "error": "timeout"}
+            with self._wait_lock:
+                reply = self._pending_reply
+                self._pending_evt = None
+            return {"ok": True, "reply": reply}
+
+
+def _sim_command(cmd: str) -> dict[str, Any]:
+    clean = cmd.strip()
+    if not is_allowed_command(clean):
+        return {"ok": False, "error": "command_not_allowed"}
+    verb = clean.split()[0].upper()
+    if verb == "PING":
+        return {"ok": True, "reply": {"pong": True, "phase": 4, "sim": True}}
+    if verb == "AUDIO_DUMP":
+        t = time.monotonic()
+        feats = [int(max(-64, min(64, 24 * math.sin(t + i * 0.28) - 4))) for i in range(64)]
+        return {
+            "ok": True,
+            "reply": {"status": 0, "seq": int(t * 4), "pp": 4200, "active": True, "synthetic": True, "features": feats},
+        }
+    return {"ok": True, "reply": {"status": 0, "sim": True, "cmd": clean}}
+
+
+def create_app(
+    store: TelemetryStore | None = None,
+    mode: str = "none",
+    port: str = "",
+    baud: int = 115200,
+    cmd_port: str = "",
+) -> FastAPI:
     active_store = store or TelemetryStore(database_url=os.environ.get("DATABASE_URL"))
     stop_evt = threading.Event()
+    bridge: SerialBridge | None = None
+    cmd_bridge: SerialBridge | None = None
+    if mode == "serial" and port:
+        # Native TinyUSB CDC needs DTR=True for tud_cdc_connected(); separate UART cmd port keeps DTR=False to avoid reset.
+        bridge = SerialBridge(active_store, port, baud, assert_dtr=True)
+        if cmd_port and cmd_port != port:
+            cmd_bridge = SerialBridge(active_store, cmd_port, baud, assert_dtr=False)
 
     @asynccontextmanager
     async def lifespan(_: FastAPI):
         active_store.bind_loop(asyncio.get_running_loop())
-        worker: threading.Thread | None = None
+        workers: list[threading.Thread] = []
         if mode == "sim":
-            worker = threading.Thread(target=_simulator_worker, args=(active_store, stop_evt), daemon=True)
-            worker.start()
-        elif mode == "serial" and port:
-            worker = threading.Thread(target=_serial_worker, args=(active_store, port, baud, stop_evt), daemon=True)
-            worker.start()
+            t = threading.Thread(target=_simulator_worker, args=(active_store, stop_evt), daemon=True)
+            t.start()
+            workers.append(t)
+        elif mode == "serial" and bridge is not None:
+            t1 = threading.Thread(target=bridge.run, args=(stop_evt,), daemon=True)
+            t1.start()
+            workers.append(t1)
+            if cmd_bridge is not None:
+                t2 = threading.Thread(target=cmd_bridge.run, args=(stop_evt,), daemon=True)
+                t2.start()
+                workers.append(t2)
         try:
             yield
         finally:
             stop_evt.set()
-            if worker is not None:
-                worker.join(timeout=2.0)
+            for w in workers:
+                w.join(timeout=2.0)
 
     app = FastAPI(title="AI-BMC Telemetry Collector", lifespan=lifespan)
     app.add_middleware(
@@ -262,10 +416,17 @@ def create_app(store: TelemetryStore | None = None, mode: str = "none", port: st
         allow_headers=["*"],
     )
     app.state.store = active_store
+    app.state.bridge = cmd_bridge or bridge
 
     @app.get("/api/health")
     def health() -> dict[str, Any]:
-        return {"ok": True, "samples": len(active_store.samples), "faults": len(active_store.faults)}
+        return {
+            "ok": True,
+            "mode": mode,
+            "samples": len(active_store.samples),
+            "faults": len(active_store.faults),
+            "cmd_ready": (mode == "sim") or (app.state.bridge is not None),
+        }
 
     @app.get("/api/telemetry")
     def telemetry(limit: int = 120) -> dict[str, Any]:
@@ -282,6 +443,19 @@ def create_app(store: TelemetryStore | None = None, mode: str = "none", port: st
             return {"ok": False, "error": "invalid_payload"}
         active_store.ingest(parsed)
         return {"ok": True}
+
+    @app.post("/api/cmd")
+    def send_cmd_http(payload: dict[str, Any]) -> dict[str, Any]:
+        cmd = str(payload.get("cmd", "")).strip()
+        if not cmd:
+            return {"ok": False, "error": "missing_cmd"}
+        if mode == "sim":
+            return _sim_command(cmd)
+        active_bridge = app.state.bridge
+        if active_bridge is None:
+            return {"ok": False, "error": "no_serial_bridge"}
+        timeout = 15.0 if cmd.upper().startswith("SPI_STRESS") else 5.0
+        return active_bridge.send_command(cmd, timeout=timeout)
 
     @app.websocket("/ws/telemetry")
     async def ws_telemetry(ws: WebSocket) -> None:
@@ -301,6 +475,7 @@ def main() -> int:
 
     parser = argparse.ArgumentParser(description="AI-BMC USB CDC Telemetry Collector")
     parser.add_argument("--port", default="", help="Serial COM port (e.g. COM5)")
+    parser.add_argument("--cmd-port", default="", help="Optional separate CLI COM port (e.g. COM3)")
     parser.add_argument("--baud", type=int, default=115200)
     parser.add_argument("--sim", action="store_true", help="Run synthetic telemetry generator")
     parser.add_argument("--host", default="0.0.0.0")
@@ -308,7 +483,7 @@ def main() -> int:
     args = parser.parse_args()
 
     mode = "serial" if args.port else ("sim" if args.sim or os.environ.get("AIBMC_COLLECTOR_MODE") == "sim" else "none")
-    app = create_app(mode=mode, port=args.port, baud=args.baud)
+    app = create_app(mode=mode, port=args.port, baud=args.baud, cmd_port=args.cmd_port)
     uvicorn.run(app, host=args.host, port=args.http_port)
     return 0
 

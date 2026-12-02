@@ -179,8 +179,41 @@ static const int32_t g_trained_b2[{N_OUT}] = {{
 """
 
 
+def load_jsonl_dataset(path: Path, seed: int = 42) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Load real captured JSONL samples from record_samples.py and split 80/20."""
+    xs = []
+    ys = []
+    for line in path.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        rec = json.loads(line)
+        feats = rec.get("features", [])
+        if len(feats) != N_IN:
+            continue
+        xs.append(np.clip(np.asarray(feats, dtype=np.int32), -64, 64).astype(np.int8))
+        ys.append(int(rec["class_id"]))
+    if len(xs) < 16:
+        raise SystemExit(f"Need at least 16 valid samples in {path}, found {len(xs)}")
+    x_all = np.vstack(xs)
+    y_all = np.asarray(ys, dtype=np.int64)
+    rng = np.random.default_rng(seed)
+    perm = rng.permutation(len(y_all))
+    split = max(1, int(len(y_all) * 0.8))
+    train_idx, val_idx = perm[:split], perm[split:]
+    if len(val_idx) == 0:
+        val_idx = train_idx
+    return x_all[train_idx], y_all[train_idx], x_all[val_idx], y_all[val_idx]
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Train & quantize AI-BMC 64->16->4 INT8 MLP.")
+    parser.add_argument(
+        "--dataset",
+        type=Path,
+        default=None,
+        help="Optional JSONL dataset captured by ml/record_samples.py",
+    )
     parser.add_argument(
         "--header-out",
         type=Path,
@@ -193,8 +226,11 @@ def main() -> int:
     )
     args = parser.parse_args()
 
-    x_train, y_train = generate_dataset(samples_per_class=400, seed=42)
-    x_val, y_val = generate_dataset(samples_per_class=150, seed=99)
+    if args.dataset is not None:
+        x_train, y_train, x_val, y_val = load_jsonl_dataset(args.dataset, seed=42)
+    else:
+        x_train, y_train = generate_dataset(samples_per_class=400, seed=42)
+        x_val, y_val = generate_dataset(samples_per_class=150, seed=99)
 
     w1_q, b1_q, w2_q, b2_q = train_float_and_quantize(x_train, y_train, seed=42)
     scores_val = infer_int8(x_val, w1_q, b1_q, w2_q, b2_q)

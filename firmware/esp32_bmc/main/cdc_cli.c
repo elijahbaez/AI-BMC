@@ -231,6 +231,30 @@ static void process_line(char *line)
         emit_line(buf);
         return;
     }
+    if (strcmp(line, "AUDIO_DUMP") == 0) {
+        int8_t feat[AI_MLP_N_IN];
+        int32_t pp = 0;
+        uint32_t seq = 0;
+        bool active = false;
+        bool synthetic = false;
+        audio_dma_get_latest(feat, &pp, &seq, &active, &synthetic);
+
+        static char dump_buf[512];
+        int pos = snprintf(
+            dump_buf,
+            sizeof(dump_buf),
+            "{\"status\":0,\"seq\":%lu,\"pp\":%ld,\"active\":%s,\"synthetic\":%s,\"features\":[",
+            (unsigned long)seq,
+            (long)pp,
+            active ? "true" : "false",
+            synthetic ? "true" : "false");
+        for (uint32_t i = 0; i < AI_MLP_N_IN && pos > 0 && (size_t)pos < sizeof(dump_buf) - 16; ++i) {
+            pos += snprintf(dump_buf + pos, sizeof(dump_buf) - (size_t)pos, "%s%d", (i > 0) ? "," : "", (int)feat[i]);
+        }
+        snprintf(dump_buf + pos, sizeof(dump_buf) - (size_t)pos, "]}");
+        emit_line(dump_buf);
+        return;
+    }
     if (strcmp(line, "BACKEND") == 0) {
         if (args != NULL && strcmp(args, "FPGA") == 0) {
             inference_router_set_backend(AIBMC_BACKEND_FPGA_SPI);

@@ -38,3 +38,15 @@ def test_collector_ingest_and_fault_recording() -> None:
     faults = client.get("/api/faults").json()["items"]
     assert len(faults) == 1
     assert faults[0]["fault"] == "THERMAL_DELTA_T"
+
+
+def test_cmd_allowlist_and_sim_audio_dump() -> None:
+    app = create_app(store=TelemetryStore(database_url=None), mode="sim")
+    client = TestClient(app)
+
+    bad = client.post("/api/cmd", json={"cmd": "RM_RF_ROOT"}).json()
+    assert bad["ok"] is False
+
+    dump = client.post("/api/cmd", json={"cmd": "AUDIO_DUMP"}).json()
+    assert dump["ok"] is True
+    assert len(dump["reply"]["features"]) == 64

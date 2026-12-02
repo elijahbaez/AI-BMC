@@ -24,11 +24,17 @@ static const char *TAG = "audio_dma";
 #define AUDIO_MIN_PP_24BIT     256
 
 static QueueHandle_t s_frame_queue = NULL;
+static portMUX_TYPE s_latest_lock = portMUX_INITIALIZER_UNLOCKED;
+static int8_t s_latest_features[AI_MLP_N_IN];
+static int32_t s_latest_pp = 0;
+static uint32_t s_latest_seq = 0;
+static bool s_latest_active = false;
+static bool s_latest_synthetic = false;
 static float s_hann[AUDIO_FFT_N];
 static float s_fft_buf[AUDIO_FFT_N * 2];
 static int32_t s_pcm_raw[AUDIO_FFT_N];
 
-static bool is_active_audio_frame(const int32_t *pcm, int32_t *out_mean)
+static bool is_active_audio_frame(const int32_t *pcm, int32_t *out_mean, int32_t *out_pp)
 {
     int32_t min_s = INT32_MAX;
     int32_t max_s = INT32_MIN;
@@ -44,8 +50,12 @@ static bool is_active_audio_frame(const int32_t *pcm, int32_t *out_mean)
     if (out_mean != NULL) {
         *out_mean = (int32_t)(sum / AUDIO_FFT_N);
     }
+    int64_t pp = (int64_t)max_s - (int64_t)min_s;
+    if (out_pp != NULL) {
+        *out_pp = (pp > INT32_MAX) ? INT32_MAX : (int32_t)pp;
+    }
     /* Reject silent/tied/floating-rail frames (zero variance or sub-floor peak-to-peak). */
-    return ((int64_t)max_s - (int64_t)min_s) >= AUDIO_MIN_PP_24BIT;
+    return pp >= AUDIO_MIN_PP_24BIT;
 }
 
 static void extract_mfcc_int8(const int32_t *pcm, int32_t dc_mean, int8_t out_feat[AI_MLP_N_IN])
@@ -138,10 +148,24 @@ static void audio_dma_loop(void *arg)
         esp_err_t err = i2s_channel_read(rx_chan, s_pcm_raw, sizeof(s_pcm_raw), &bytes_read, 100);
         if (err == ESP_OK && bytes_read == sizeof(s_pcm_raw)) {
             int32_t dc_mean = 0;
-            if (is_active_audio_frame(s_pcm_raw, &dc_mean)) {
+            int32_t pp = 0;
+            bool active = is_active_audio_frame(s_pcm_raw, &dc_mean, &pp);
+            if (active) {
                 aibmc_audio_frame_t frame = {.synthetic = false};
                 extract_mfcc_int8(s_pcm_raw, dc_mean, frame.features);
+                portENTER_CRITICAL(&s_latest_lock);
+                memcpy(s_latest_features, frame.features, AI_MLP_N_IN);
+                s_latest_pp = pp;
+                s_latest_active = true;
+                s_latest_synthetic = false;
+                s_latest_seq++;
+                portEXIT_CRITICAL(&s_latest_lock);
                 (void)xQueueSend(s_frame_queue, &frame, 0);
+            } else {
+                portENTER_CRITICAL(&s_latest_lock);
+                s_latest_pp = pp;
+                s_latest_active = false;
+                portEXIT_CRITICAL(&s_latest_lock);
             }
         } else {
             vTaskDelay(pdMS_TO_TICKS(20));
@@ -182,5 +206,37 @@ esp_err_t audio_dma_submit_synthetic(const int8_t features[AI_MLP_N_IN])
     }
     aibmc_audio_frame_t frame = {.synthetic = true};
     memcpy(frame.features, features, AI_MLP_N_IN);
+    portENTER_CRITICAL(&s_latest_lock);
+    memcpy(s_latest_features, features, AI_MLP_N_IN);
+    s_latest_active = true;
+    s_latest_synthetic = true;
+    s_latest_seq++;
+    portEXIT_CRITICAL(&s_latest_lock);
     return (xQueueSend(s_frame_queue, &frame, pdMS_TO_TICKS(50)) == pdTRUE) ? ESP_OK : ESP_ERR_TIMEOUT;
+}
+
+void audio_dma_get_latest(
+    int8_t out_features[AI_MLP_N_IN],
+    int32_t *out_pp,
+    uint32_t *out_seq,
+    bool *out_active,
+    bool *out_synthetic)
+{
+    portENTER_CRITICAL(&s_latest_lock);
+    if (out_features != NULL) {
+        memcpy(out_features, s_latest_features, AI_MLP_N_IN);
+    }
+    if (out_pp != NULL) {
+        *out_pp = s_latest_pp;
+    }
+    if (out_seq != NULL) {
+        *out_seq = s_latest_seq;
+    }
+    if (out_active != NULL) {
+        *out_active = s_latest_active;
+    }
+    if (out_synthetic != NULL) {
+        *out_synthetic = s_latest_synthetic;
+    }
+    portEXIT_CRITICAL(&s_latest_lock);
 }
